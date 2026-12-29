@@ -2,8 +2,8 @@
 
 The world model does not predict contacts between the robot's own bodies, so an imagined rollout can pass two
 bodies through each other and the imagined return carries no gradient away from it. Two costs tell the actor
-directly, from small networks fitted to the exact capsule geometry of the robot (gaps as functions of the joint
-angles; data/g1_description/leg_gap_net.pt and body_gap_net.pt):
+directly, from small networks fitted to the exact collision geometry of the robot (gaps as functions of the joint
+angles; leg_gap_net.pt and body_gap_net.pt):
   - LegClearance: the smallest gap between a left-leg and a right-leg collision body, against a fixed margin;
   - Admissibility: every other collidable body pair, relative to the gap the reference leaves at the same frame.
 Training only: the critic's targets and the evaluation keep the plain tracking reward.
@@ -12,11 +12,16 @@ import os
 
 import torch
 
+from .robot import JOINT_NAMES, MJCF_PATH, NUM_J, ROBOT
 
-def _load_gap_net(name):
-    """Checkpoint of a fitted gap network of the robot's collision geometry (data/g1_description)."""
-    from .robot import DATA_DIR
-    return torch.load(os.path.join(DATA_DIR, "g1_description", name), map_location="cpu", weights_only=False)
+
+def _load_gap_net(name, path=None):
+    """Checkpoint of a fitted gap network of the robot's collision geometry."""
+    path = path or os.path.join(os.path.dirname(MJCF_PATH), name)
+    ck = torch.load(path, map_location="cpu", weights_only=True)
+    if ck.get("robot", "g1") != ROBOT or ck.get("joint_names", JOINT_NAMES) != JOINT_NAMES:
+        raise ValueError(f"{path} does not match the robot or policy joint order")
+    return ck
 
 
 class LegClearance:
@@ -30,8 +35,7 @@ class LegClearance:
 
     def __init__(self, device, margin=0.03, weight=1.0, amp_dtype=torch.bfloat16):
         from .mdp import MAX_STEP_REWARD
-        from .robot import G1_JOINT_NAMES
-        self.leg_joints = torch.tensor([i for i, n in enumerate(G1_JOINT_NAMES) if any(k in n for k in ("hip", "knee", "ankle"))],
+        self.leg_joints = torch.tensor([i for i, n in enumerate(JOINT_NAMES) if any(k in n for k in ("hip", "knee", "ankle"))],
                                        device=device)
         ck = _load_gap_net("leg_gap_net.pt")
         self.net = LegGapNet().to(device)
@@ -82,15 +86,15 @@ class LegGapNet(torch.nn.Module):
 
 
 class BodyGapNet(torch.nn.Module):
-    """Joint angles (29) -> gap [m] of each collidable body pair (fitted to the exact geometry on [-0.08, 0.10] m).
+    """Joint angles (NUM_J) -> gap [m] of each collidable body pair (fitted to the exact geometry on [-0.08, 0.10] m).
     `pairs` (P, 2) are body indices in kin.body_names order."""
 
     def __init__(self, n_pairs, width=512):
         super().__init__()
-        self.register_buffer("lo", torch.zeros(29))
-        self.register_buffer("span", torch.ones(29))
+        self.register_buffer("lo", torch.zeros(NUM_J))
+        self.register_buffer("span", torch.ones(NUM_J))
         self.register_buffer("pairs", torch.zeros(n_pairs, 2, dtype=torch.long))
-        self.net = torch.nn.Sequential(torch.nn.Linear(87, width), torch.nn.SiLU(), torch.nn.Linear(width, width), torch.nn.SiLU(),
+        self.net = torch.nn.Sequential(torch.nn.Linear(3 * NUM_J, width), torch.nn.SiLU(), torch.nn.Linear(width, width), torch.nn.SiLU(),
                                        torch.nn.Linear(width, width), torch.nn.SiLU(), torch.nn.Linear(width, n_pairs))
 
     def forward(self, q):

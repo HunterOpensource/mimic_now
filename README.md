@@ -8,6 +8,11 @@ One motion-tracking policy for all 129,514 BONES-SEED clips on a 29-DoF Unitree 
 RTX 5090 (900 s from process start to the final checkpoint, compilation included), with self-collisions simulated in
 training and evaluation. The method is described in the paper.
 
+## Hunter130
+
+See the [Hunter130 guide (中文)](HUNTER130.md) for the 25-DoF configuration, native MJCF collision model,
+motion store format, training and evaluation. The setup, checkpoints and paper results below are for Unitree G1.
+
 ## Setup
 
 ```bash

@@ -1,4 +1,4 @@
-"""MimicNow training on BONES-SEED: collect -> fit the world model -> actor and critic on imagined rollouts.
+"""MimicNow training: collect -> fit the world model -> actor and critic on imagined rollouts.
 
 On top of SuperMimic's loop: world-model exams of every clip, review resets of the segments at risk, reverse
 bisection resets, carried simulator states, a replay archive, paired local search in the held-out environments,
@@ -23,8 +23,14 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from isaaclab.app import add_launcher_args, launch_simulation
-from mimicnow.config import parse_args
+from mimicnow import select_robot
+from mimicnow.config import build_parser, parse_args
+
+selected, _ = build_parser().parse_known_args()
+select_robot(selected.robot)
+add_launcher_args = None
+if selected.robot == "g1":
+    from isaaclab.app import add_launcher_args
 
 args = parse_args(extend=add_launcher_args)
 # Kernel choices by fixed heuristics, never by timing: the same compiled code on every run and machine.
@@ -45,15 +51,15 @@ from mimicnow.buffer import FIELDS, ReplayBuffer
 from mimicnow.collection import compile_collection
 from mimicnow.collector import Collector
 from mimicnow.compact_motion import CompactMotionLib
-from mimicnow.env import make_sim
+from mimicnow.env import launch_simulation, make_sim
 from mimicnow.failure_segment_reset import reference_rarity
-from mimicnow.kinematics import G1Kinematics
+from mimicnow.kinematics import Kinematics
 from mimicnow.local_search import LocalSearch
 from mimicnow.mdp import CRITIC_EXTRA, INV_DIM, MDP, OBS_DIM, RewardCfg
 from mimicnow.networks import Policy, RunningNorm, TwinCritic, WorldModel
 from mimicnow.policy_average import PolicyAverage
 from mimicnow.replay_archive import ReplayArchive
-from mimicnow.robot import default_joint_pos_list
+from mimicnow.robot import GOAL_DIM, default_joint_pos_list
 from mimicnow.runtime import RunClock, atomic_json, save_evaluation
 from mimicnow.small_matmul import enable as enable_small_matmul
 from mimicnow.training_reset import training_sim_class
@@ -89,7 +95,7 @@ dev = "cuda:0"
 K, H = args.goal_frames, args.imagination_steps
 
 # ---- reference library, MDP and networks -----------------------------------------------------------------------------
-kin = G1Kinematics(dev)
+kin = Kinematics(dev)
 # training only: the reference is kept in float16 (root position float32); the evaluator loads float32
 motion = CompactMotionLib.from_dir(args.motion_dir, kin, dev)
 train_cfg = RewardCfg(term_height=args.train_term_height, term_tilt=args.train_term_tilt)
@@ -102,11 +108,11 @@ wm = WorldModel(hidden=tuple(args.wm_hidden), semi_implicit=args.wm_semi_implici
 if args.fp8:
     fp8.compile_quantization()
 print(f"FP8 world-model layers: {fp8.convert(wm) if args.fp8 else 0}", flush=True)
-pi = Policy(OBS_DIM, 73 * K, hist=args.hist, hidden=tuple(args.policy_hidden),
+pi = Policy(OBS_DIM, GOAL_DIM * K, hist=args.hist, hidden=tuple(args.policy_hidden),
             action_prior=args.action_prior, action_prior_rho=args.action_prior_rho).to(dev)
 pi.set_symmetric(True)  # left-right symmetric by construction: one network, mirrored second pass
 print(f"FP8 policy layers (actor update): {fp8.convert(pi) if args.fp8 else 0}", flush=True)
-critic = TwinCritic(INV_DIM + CRITIC_EXTRA + 73 * K, args.critic_smoothness).to(dev)
+critic = TwinCritic(INV_DIM + CRITIC_EXTRA + GOAL_DIM * K, args.critic_smoothness).to(dev)
 for module in (wm, pi, critic):
     for norm in module.modules():
         if isinstance(norm, RunningNorm):

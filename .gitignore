@@ -8,3 +8,8 @@ data/bones_seed/
 !data/g1_description/*.pt
 !checkpoints/*.pt
 configs/curricula/*.json
+data/hunter130_50hz/
+!data/hunter130_description/*.pt
+.pytest_cache/
+.venv-hunter/
+.ruff_cache/

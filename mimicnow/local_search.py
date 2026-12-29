@@ -15,7 +15,7 @@ the dynamics around the policy's actions where it fails, and from the evaluator'
 """
 import torch
 
-from .rotations import mat_to_quat
+from .mdp import NUM_J
 
 
 class LocalSearch:
@@ -35,24 +35,18 @@ class LocalSearch:
         self.t = 0
         self.into_replay = True  # search transitions enter the training replay (episodes cut at anchor jumps)
         self.just_ended = False
-        robot = env.robot
         # Every variant of a group shares its physics with the group's variant 0; opening groups use the
         # evaluator's nominal friction and centre of mass.
         lead = self.ids[self.group_of * variants]
-        applied = env.xi[self.ids, 30:33].clone()  # torso centre-of-mass offsets applied at construction
-        com = robot.data.body_com_pose_b.torch[:, env.torso_id, :3].clone()
-        target = torch.where(self.opening[:, None], com[self.ids] - applied, com[lead])
-        robot.set_coms_index(coms=target.unsqueeze(1), body_ids=[env.torso_id], env_ids=self.ids)
-        env.xi[self.ids, 30:33] = torch.where(self.opening[:, None], torch.zeros_like(applied), env.xi[lead, 30:33])
+        env.xi[self.ids, -3:] = torch.where(self.opening[:, None], 0., env.xi[lead, -3:])
         env.xi[self.ids, 0] = torch.where(self.opening, torch.ones_like(env.xi[self.ids, 0]), env.xi[lead, 0])
-        env._apply_friction()
-        self.delta = torch.zeros(groups * variants, 29, device=dev)
+        env.physics.apply_domain(env.xi)
+        self.delta = torch.zeros(groups * variants, NUM_J, device=dev)
 
     @torch.no_grad()
     def start_round(self, obs_hist=None):
         """Write the round's anchor states (call after env.step, before the next state read)."""
         env, m, dev = self.env, self.env.motion, self.env.device
-        robot = env.robot
         h = self.hazard_source() if self.hazard_source is not None else None
         G, K = self.G, self.K
         # Opening anchors: clip first frames, drawn by first-bin hazard (+ a uniform floor).
@@ -77,31 +71,19 @@ class LocalSearch:
             f0 = m.clip_start[clips[gid[open_rows]]]
             p, R, v, w_, q, qd = m.ref_state(f0)
             q = torch.clamp(q, env.mdp.kin.q_lo, env.mdp.kin.q_hi)
-            quat = mat_to_quat(R)
-            pose = torch.cat((p + env.scene.env_origins[ids_open], quat[:, 1:4], quat[:, 0:1]), -1)
-            robot.write_root_link_pose_to_sim_index(root_pose=pose, env_ids=ids_open)
-            robot.write_root_link_velocity_to_sim_index(root_velocity=torch.cat((v, w_), -1), env_ids=ids_open)
-            robot.write_joint_position_to_sim_index(position=q, env_ids=ids_open)
-            robot.write_joint_velocity_to_sim_index(velocity=qd, env_ids=ids_open)
-            robot.set_joint_position_target_index(target=q, env_ids=ids_open)
+            env.physics.write((p, R, v, w_, q, qd), ids=ids_open)
             env.f[ids_open] = f0
             env.ep_step[ids_open] = 0
             env.a_prev[ids_open] = 0.
-            env.xi[ids_open, 1:30] = 0.
+            env.xi[ids_open, 1:1 + NUM_J] = 0.
         if len(mid_rows):
             s = src[gid[mid_rows] - self.n_open]
-            pose = robot.data.root_link_pose_w.torch[s].clone()
-            pose[:, :3] += env.scene.env_origins[ids_mid] - env.scene.env_origins[s]
-            robot.write_root_link_pose_to_sim_index(root_pose=pose, env_ids=ids_mid)
-            robot.write_root_link_velocity_to_sim_index(root_velocity=robot.data.root_link_vel_w.torch[s].clone(),
-                                                        env_ids=ids_mid)
-            robot.write_joint_position_to_sim_index(position=robot.data.joint_pos.torch[s].clone(), env_ids=ids_mid)
-            robot.write_joint_velocity_to_sim_index(velocity=robot.data.joint_vel.torch[s].clone(), env_ids=ids_mid)
+            env.physics.write(tuple(x[s] for x in env.state()), ids=ids_mid)
             env.f[ids_mid] = env.f[s]
             env.a_prev[ids_mid] = env.a_prev[s]
-            env.xi[ids_mid, 1:30] = env.xi[s, 1:30]
+            env.xi[ids_mid, 1:1 + NUM_J] = env.xi[s, 1:1 + NUM_J]
             env.ep_step[ids_mid] = 0  # a fresh episode: replay histories do not reach back across the anchor jump
-        self.delta = self.sigma * torch.randn(G * K, 29, device=dev) * (self.variant_of > 0).float()[:, None]
+        self.delta = self.sigma * torch.randn(G * K, NUM_J, device=dev) * (self.variant_of > 0).float()[:, None]
         self.t = 0
 
     @torch.no_grad()

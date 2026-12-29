@@ -1,0 +1,3 @@
+# Inherit the upstream training defaults. 256 of the 4096 slots are for local search.
+robot: hunter130
+num_envs: 4096

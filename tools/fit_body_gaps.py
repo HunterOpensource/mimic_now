@@ -33,9 +33,9 @@ RANGE = (-0.08, 0.10)
 _M = {}
 
 
-def _init(pair_names):
+def _init(pair_names, xml=XML):
     import mujoco
-    m = mujoco.MjModel.from_xml_path(XML)
+    m = mujoco.MjModel.from_xml_path(xml)
     col = [g for g in range(m.ngeom) if m.geom_contype[g] or m.geom_conaffinity[g]]
     geoms = {b: [g for g in col if m.geom_bodyid[g] == b] for b in range(m.nbody)}
     ga, gb, pid = [], [], []

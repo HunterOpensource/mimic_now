@@ -38,7 +38,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--checkpoint', required=True)
     p.add_argument('--output', required=True, help='JSON result file (must not exist)')
-    p.add_argument('--motion-dir', default=str(ROOT / 'data/bones_seed/g1_50hz'),
+    p.add_argument('--motion-dir', default=None,
                    help='Prepared motion store (states.npy, library.json)')
     p.add_argument('--start-gap', type=float, default=None,
                    help=f"P_init leg gap [m] (0 = off); default: the checkpoint's start_gap, {DEFAULT_START_GAP} if it has none")
@@ -46,29 +46,42 @@ def main():
     p.add_argument('--refill-every', type=int, default=10)
     p.add_argument('--limit', type=int, help='Evaluate only the first N clips (development)')
     p.add_argument('--names', nargs='+', help='Evaluate only these clips (development)')
-    from isaaclab.app import add_launcher_args
-    add_launcher_args(p)
+    from mimicnow import ROBOTS, select_robot
+    p.add_argument("--robot", choices=ROBOTS, help="Check the robot stored in the checkpoint (legacy = g1)")
+    preliminary, _ = p.parse_known_args()
+    import torch
+    ck = torch.load(preliminary.checkpoint, map_location="cpu", weights_only=True)
+    arch, a_ = ck["architecture"], ck["args"]
+    robot = arch.get("robot", "g1")
+    if preliminary.robot and robot != preliminary.robot:
+        p.error(f"Checkpoint is for {robot}, requested {preliminary.robot}")
+    select_robot(robot)
+    if robot == "g1":
+        from isaaclab.app import add_launcher_args
+        add_launcher_args(p)
     args = p.parse_args()
     if Path(args.output).exists():
         p.error('Output exists; use a new path')
     started = time.monotonic()
-    import torch
-    from isaaclab.app import launch_simulation
     import mimicnow.networks as networks
     from mimicnow import start_state
-    from mimicnow.env import TrackingSim, make_sim
-    from mimicnow.kinematics import G1Kinematics
+    from mimicnow.env import TrackingSim, launch_simulation, make_sim
+    from mimicnow.kinematics import Kinematics
     from mimicnow.mdp import MAX_STEP_REWARD, MDP, OBS_DIM
     from mimicnow.motion import MotionLib
     from mimicnow.networks import Policy
-    from mimicnow.robot import default_joint_pos_list
+    from mimicnow.robot import DEFAULT_MOTION_DIR, GOAL_DIM, JOINT_NAMES, default_joint_pos_list
 
     dev = 'cuda:0'
-    ck = torch.load(args.checkpoint, map_location=dev, weights_only=False)
-    arch, a_ = ck['architecture'], ck['args']
+    if arch["obs_dim"] != OBS_DIM or arch.get("joint_names", JOINT_NAMES) != JOINT_NAMES:
+        p.error("Checkpoint observation layout or joint order does not match the robot")
+    if args.motion_dir is None:
+        args.motion_dir = str(ROOT / DEFAULT_MOTION_DIR)
+    if args.width < 1 or args.refill_every < 1 or (args.limit is not None and args.limit < 1):
+        p.error("width, refill-every and limit must be positive")
     K, Hh = a_['goal_frames'], a_['hist']
     start_gap = args.start_gap if args.start_gap is not None else a_.get('start_gap', DEFAULT_START_GAP)
-    kin = G1Kinematics(dev)
+    kin = Kinematics(dev)
     motion = MotionLib(args.motion_dir, kin, dev, reserve_gib=4.)
     mdp = MDP(kin, motion, torch.tensor(default_joint_pos_list(), device=dev))
     order = list(range(len(motion.names)))
@@ -84,7 +97,7 @@ def main():
     networks.AMP_DTYPE = None
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
-    pi = Policy(OBS_DIM, 73 * K, hist=Hh, hidden=tuple(arch['policy_hidden']), encoder_hidden=arch.get('encoder_hidden'),
+    pi = Policy(OBS_DIM, GOAL_DIM * K, hist=Hh, hidden=tuple(arch['policy_hidden']), encoder_hidden=arch.get('encoder_hidden'),
                 action_prior=arch.get('action_prior', 'off'), action_prior_rho=arch.get('action_prior_rho', 0.)).to(dev)
     pi.load_state_dict(ck['pi'])  # a symmetric policy rebuilds its mirror structure from the state dict
     pi.eval()
@@ -180,6 +193,7 @@ def main():
                                   'max_termination_margin': max_margin[i]}
                 for i, c in enumerate(order)}
     result = {
+        'robot': robot,
         'norm_return': sum(norm) / total, 'n_failed': int(sum(failed)), 'evaluated_clips': total,
         'mean_body_position_rmse_m': sum(body_rmse) / total,
         # robustness proxy: clips whose worst moment came within 20% / 10% of a termination threshold

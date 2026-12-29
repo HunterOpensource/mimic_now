@@ -1,0 +1,8 @@
+# Hunter130 uses native MuJoCo-Warp. Tested with Python 3.13 on Linux / CUDA 13.
+torch==2.14.0
+mujoco==3.17.0
+mujoco-warp==3.8.1
+warp-lang==1.12.0
+numpy==2.5.5
+scipy==1.17.0
+PyYAML==6.0.5

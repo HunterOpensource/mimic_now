@@ -67,7 +67,9 @@ class ActorCriticLearner:
         """One imagined step: act, predict the next state with the world model, observe (with noise)."""
         a = self.pi(o_hist, g)
         S1 = self.wm.step(S, a, xi_n)
-        f1 = f + 1
+        # Small custom libraries can yield fewer than B valid starts in a 2B draw.
+        # Hold the last reference instead of indexing another clip or going out of bounds.
+        f1 = torch.minimum(f + 1, self.motion.clip_end[self.motion.clip_id[f]])
         o1 = self.mdp.add_noise(self.mdp.obs(S1, a, xi, f1))
         return S1, a, torch.cat((o_hist[:, 1:], o1.unsqueeze(1)), 1), f1, self.motion.goal(f1, self.args.goal_frames)
 

@@ -110,9 +110,9 @@ def main():
 def evaluate(run_dir, config_path):
     """Score final.pt with scripts/evaluate.py on the benchmark the run was trained on."""
     import yaml
-    from mimicnow.config import build_parser
+    from mimicnow.config import parse_args
     config = yaml.safe_load(Path(config_path).read_text()) or {}
-    motion_dir = config.get("motion_dir", build_parser().get_default("motion_dir"))
+    motion_dir = parse_args(yaml_to_argv(config)).motion_dir
     command = [sys.executable, str(ROOT / "scripts/evaluate.py"), "--motion-dir", motion_dir,
                "--checkpoint", str(run_dir / "final.pt"), "--output", str(run_dir / "final_evaluation.json")]
     with (run_dir / "final_evaluation.log").open("w") as log:

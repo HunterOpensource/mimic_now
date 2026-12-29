@@ -1,19 +1,12 @@
-"""Unitree G1 (29 DoF) articulation, following BeyondMimic's actuator model.
-
-The model is g1_29dof_rev_1_0 (MJCF in data/g1_description, USD in data/g1_usd). Joint drives are
-implicit PD with a 10 Hz natural frequency and damping ratio 2 on the reflected motor armature, and
-the action scale is 0.25 * effort_limit / stiffness, as in BeyondMimic. The robot's bodies collide
-with each other (self-collisions) and with the ground.
-"""
-
+"""Robot assets, policy joint order and PD drive parameters independent of the simulator."""
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 import re
 
-import isaaclab.sim as sim_utils
-from isaaclab.actuators import ImplicitActuatorCfg
-from isaaclab.assets import ArticulationCfg
+from . import MOTION_DIRS, ROBOT
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 MJCF_PATH = os.path.join(DATA_DIR, "g1_description", "g1_29dof.xml")
@@ -57,6 +50,22 @@ TRACKED_BODIES = [
     "right_shoulder_roll_link", "right_elbow_link", "right_wrist_yaw_link",
 ]  # fmt: skip
 
+# Both robots use left leg, right leg, waist, left arm, right arm. Hunter ends at wrist roll.
+HUNTER_DIR = Path(DATA_DIR) / "hunter130_description"
+HUNTER_JOINT_NAMES = [n for n in G1_JOINT_NAMES if not n.endswith(("wrist_pitch_joint", "wrist_yaw_joint"))]
+JOINT_NAMES = G1_JOINT_NAMES
+if ROBOT == "hunter130":
+    MJCF_PATH = str(HUNTER_DIR / "hunter130.xml")
+    JOINT_NAMES = HUNTER_JOINT_NAMES
+    TRACKED_BODIES = [n.replace("wrist_yaw_link", "wrist_roll_link") for n in TRACKED_BODIES]
+    HUNTER_MOTORS = json.loads((HUNTER_DIR / "motors.json").read_text())
+    if set(HUNTER_MOTORS) != set(JOINT_NAMES):
+        raise ValueError("Hunter130 motor names must match the policy joints")
+
+NUM_J = len(JOINT_NAMES)
+GOAL_DIM = 15 + 2 * NUM_J  # per future frame
+DEFAULT_MOTION_DIR = MOTION_DIRS[ROBOT]
+
 # Per-joint (effort limit, velocity limit, armature) by motor type.
 _M5020 = (25.0, 37.0, ARMATURE_5020)
 _M4010 = (5.0, 22.0, ARMATURE_4010)
@@ -86,6 +95,8 @@ def motor_of(joint_name: str) -> tuple[float, float, float]:
 
 
 def action_scale(joint_name: str) -> float:
+    if ROBOT == "hunter130":
+        return HUNTER_MOTORS[joint_name]["action_scale"]
     effort, _, arm = motor_of(joint_name)
     return 0.25 * effort / _kp(arm)
 
@@ -104,7 +115,7 @@ DEFAULT_JOINT_POS = {
 
 def default_joint_pos_list() -> list[float]:
     out = []
-    for name in G1_JOINT_NAMES:
+    for name in JOINT_NAMES:
         val = 0.0
         for pat, v in DEFAULT_JOINT_POS.items():
             if re.fullmatch(pat, name):
@@ -113,30 +124,9 @@ def default_joint_pos_list() -> list[float]:
     return out
 
 
-def _actuators() -> dict[str, ImplicitActuatorCfg]:
-    acts = {}
-    for name in G1_JOINT_NAMES:
-        effort, vel, arm = motor_of(name)
-        acts[name.replace("_joint", "")] = ImplicitActuatorCfg(
-            joint_names_expr=[name],
-            effort_limit_sim=effort,
-            velocity_limit_sim=vel,
-            stiffness=_kp(arm),
-            damping=_kd(arm),
-            armature=arm,
-        )
-    return acts
-
-
-G1_CFG = ArticulationCfg(
-    spawn=sim_utils.UsdFileCfg(
-        usd_path=USD_PATH,
-        variants={"Physics": "mujoco"},
-        activate_contact_sensors=False,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(disable_gravity=False, linear_damping=0.0, angular_damping=0.0),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(enabled_self_collisions=True),
-    ),
-    init_state=ArticulationCfg.InitialStateCfg(pos=(0.0, 0.0, 0.76), joint_pos=DEFAULT_JOINT_POS, joint_vel={".*": 0.0}),
-    soft_joint_pos_limit_factor=0.9,
-    actuators=_actuators(),
-)
+def kd_over_kp(name):
+    if ROBOT == "hunter130":
+        motor = HUNTER_MOTORS[name]
+        return motor["damping"] / motor["stiffness"]
+    arm = motor_of(name)[2]
+    return _kd(arm) / _kp(arm)

@@ -54,7 +54,7 @@ def reference_rarity(motion, clusters=1024, iters=12, seed=0, chunk=200000, retu
     B = m.num_bins
     cnt = torch.zeros(B, device=f.device).index_add_(0, m.frame_bin, torch.ones(len(f), device=f.device))
     x = torch.zeros(B, f.shape[1], device=f.device).index_add_(0, m.frame_bin, f) / cnt.clamp_min(1)[:, None]
-    x = (x - x.mean(0)) / x.std(0).clamp_min(1e-6)
+    x = (x - x.mean(0)) / x.std(0, correction=int(B > 1)).clamp_min(1e-6)
     x[:, :9] *= 2.
     gen = torch.Generator(device='cpu').manual_seed(seed)
     k = min(clusters, B)

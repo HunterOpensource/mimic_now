@@ -1,7 +1,7 @@
-"""Reference motion library: the prepared BONES-SEED store (data/bones_seed/g1_50hz, tools/).
+"""Reference motion library: the selected robot’s 50 Hz store.
 
-``states.npy`` holds every 50 Hz reference frame of every clip as 76 float32 values (pelvis position 3,
-rotation matrix 9, world linear and angular velocity 3 + 3, joint positions 29, joint velocities 29);
+``states.npy`` holds every 50 Hz reference frame of every clip as 18 + 2 * NUM_J float32 values (pelvis position 3,
+rotation matrix 9, world linear and angular velocity 3 + 3, joint positions and velocities);
 ``library.json`` lists the clips in store order. All frames are resident on the device; frames are
 addressed by global index, and reference body poses are computed by forward kinematics on request.
 """
@@ -14,37 +14,46 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .robot import JOINT_NAMES, NUM_J, ROBOT
 from .rotations import mat_to_6d, yaw_mat
 
 CONTROL_DT = 0.02
 BIN_FRAMES = 50  # 1 s bins for return-based reset sampling
-STATE_WIDTH = 76
+STATE_WIDTH = 18 + 2 * NUM_J
 
 
 class MotionLib:
     def __init__(self, directory, kin, device, reserve_gib=14.):
         directory = Path(directory)
         meta = json.loads((directory / "library.json").read_text())
+        names = meta.get("joint_names", JOINT_NAMES if ROBOT == "g1" else None)
+        if meta.get("robot", "g1") != ROBOT or names != JOINT_NAMES:
+            raise ValueError(f"Motion store does not match {ROBOT} and its joint order")
+        if meta.get("control_fps", meta.get("fps", 50)) != 1 / CONTROL_DT:
+            raise ValueError("Expected a 50 Hz motion store")
         clips = meta["motions"]
+        lengths = [c["resampled_frames"] for c in clips]
+        if not lengths or min(lengths) < 2 or sum(lengths) != meta["num_frames"]:
+            raise ValueError("Invalid motion lengths")
         self.device, self.kin = device, kin
         host = np.load(directory / "states.npy", mmap_mode="r")
         if host.dtype != np.float32 or host.shape != (meta["num_frames"], STATE_WIDTH):
             raise ValueError("Prepared motion state layout mismatch")
         self.num_frames = len(host)
         estimated_bytes = self.num_frames * (STATE_WIDTH * 4 + 12)  # int32 clip IDs, int64 reset bins
-        free, _ = torch.cuda.mem_get_info(device)
-        if free < estimated_bytes + reserve_gib * 1024**3:
-            raise RuntimeError(f"Full reference needs {estimated_bytes / 1024**3:.2f} GiB plus {reserve_gib:g} GiB "
-                               f"reserve; only {free / 1024**3:.2f} GiB free")
+        if torch.device(device).type == "cuda":
+            free, _ = torch.cuda.mem_get_info(device)
+            if free < estimated_bytes + reserve_gib * 1024**3:
+                raise RuntimeError(f"Full reference needs {estimated_bytes / 1024**3:.2f} GiB plus {reserve_gib:g} GiB "
+                                   f"reserve; only {free / 1024**3:.2f} GiB free")
         self.states = torch.empty(host.shape, dtype=torch.float32, device=device)
         for start in range(0, self.num_frames, 262144):
             self.states[start:start + 262144].copy_(torch.from_numpy(np.array(host[start:start + 262144])))
         self.root_p = self.states[:, :3]
         self.root_R = self.states[:, 3:12].reshape(-1, 3, 3)
         self.root_v, self.root_w = self.states[:, 12:15], self.states[:, 15:18]
-        self.q, self.qd = self.states[:, 18:47], self.states[:, 47:76]
+        self.q, self.qd = self.states[:, 18:18 + NUM_J], self.states[:, 18 + NUM_J:]
         self.names = [c["name"] for c in clips]
-        lengths = [c["resampled_frames"] for c in clips]
         starts = np.cumsum([0] + lengths[:-1]).tolist()
         self.clip_len = torch.tensor(lengths, device=device, dtype=torch.int64)
         self.clip_start = torch.tensor(starts, device=device, dtype=torch.int64)

@@ -1,6 +1,6 @@
 """Training-only compact storage of the reference.
 
-:class:`mimicnow.motion.MotionLib` keeps every reference frame as 76 float32 values on the GPU (about 14.4 GB for
+:class:`mimicnow.motion.MotionLib` keeps each G1 reference frame as 76 float32 values on the GPU (about 14.4 GB for
 BONES-SEED). ``CompactMotionLib`` loads it the same way and then keeps the root position in float32 and the other
 73 values (rotation matrix, velocities, joint positions and velocities) in float16, about 7.5 GB. Reads return
 float32. The evaluator builds the float32 library.
@@ -8,6 +8,7 @@ float32. The evaluator builds the float32 library.
 import torch
 
 from .motion import MotionLib
+from .robot import NUM_J
 
 
 class HalfField:
@@ -70,7 +71,7 @@ class CompactMotionLib(MotionLib):
         self.states = None
         self.root_R = HalfField(half[:, 0:9], (3, 3))
         self.root_v, self.root_w = HalfField(half[:, 9:12], (3,)), HalfField(half[:, 12:15], (3,))
-        self.q, self.qd = HalfField(half[:, 15:44], (29,)), HalfField(half[:, 44:73], (29,))
+        self.q, self.qd = HalfField(half[:, 15:15 + NUM_J], (NUM_J,)), HalfField(half[:, 15 + NUM_J:], (NUM_J,))
         torch.cuda.empty_cache()
 
 

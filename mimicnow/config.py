@@ -2,10 +2,13 @@
 ones); scripts/train.py turns a YAML config into these flags."""
 import argparse
 
+from mimicnow import MOTION_DIRS, ROBOTS
+
 
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
     # Run
+    p.add_argument("--robot", choices=ROBOTS, default="g1")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log_dir", default='runs/run', help='Run directory')
     p.add_argument("--max_wall_seconds", type=float, default=900.0, help='Budget [s] from process start to the hand-in checkpoint')
@@ -13,8 +16,8 @@ def build_parser():
     p.add_argument("--checkpoint_seconds", type=float, nargs='*', default=[], help='Process times [s] at which to also save at_XXXXs.pt (+ _live)')
     p.add_argument("--log_every", type=int, default=50)
     # Benchmark and data
-    p.add_argument("--motion_dir", default='data/bones_seed/g1_50hz')
-    p.add_argument("--adaptive_actor_taxonomy", default='configs/curricula/bones_seed_categories.json')
+    p.add_argument("--motion_dir", help="Prepared 50 Hz motion store for the selected robot")
+    p.add_argument("--adaptive_actor_taxonomy", help="Category file for the motion store")
     # Feasible start states (P_init)
     p.add_argument("--start_gap", type=float, default=0.01, help="Feasible start states: legs closer than this [m] at a clip's first frame are moved apart")
     # Environments, collection and replay
@@ -113,9 +116,16 @@ def parse_args(argv=None, extend=None):
     if extend is not None:
         extend(p)
     args = p.parse_args(argv)
+    if args.motion_dir is None:
+        args.motion_dir = MOTION_DIRS[args.robot]
+    if args.adaptive_actor_taxonomy is None:
+        args.adaptive_actor_taxonomy = (args.motion_dir + "/categories.json" if args.robot == "hunter130"
+                                        else "configs/curricula/bones_seed_categories.json")
     if args.hist != 10 or args.goal_frames != 10:
         p.error("The benchmark's observation protocol needs hist=10 and goal_frames=10")
     if args.search_groups * args.search_variants != args.validation_envs:
         p.error("The local search needs validation_envs = search_groups x search_variants")
+    if args.num_envs <= args.validation_envs:
+        p.error("num_envs must exceed validation_envs")
     args.imagination_steps = args.horizon  # control steps covered by one imagined rollout
     return args

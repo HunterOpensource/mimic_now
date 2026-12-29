@@ -16,9 +16,8 @@ their target segment), shared with it; cleared where an episode ends.
 """
 import torch
 
-from .mdp import MAX_STEP_REWARD, flatten_state, unflatten_state
-from .motion import CONTROL_DT
-from .rotations import mat_to_quat, so3_exp
+from .mdp import MAX_STEP_REWARD, NUM_J, STATE_DIM, flatten_state, unflatten_state
+from .rotations import so3_exp
 
 CARRY_SLOTS = 1 << 17  # hashed per-bin slots of carried simulator states
 
@@ -36,7 +35,7 @@ def masked_reset_class(base):
             # float16; the last row is a spare that absorbs the writes of environments that store nothing
             K = CARRY_SLOTS
             self.carry_p = torch.zeros(K + 1, 3, device=dev)
-            self.carry_bank = torch.zeros(K + 1, 68 + self.a_prev.shape[1], device=dev, dtype=torch.float16)
+            self.carry_bank = torch.zeros(K + 1, STATE_DIM - 3 + NUM_J, device=dev, dtype=torch.float16)
             self.carry_f = torch.full((K + 1,), -1, dtype=torch.long, device=dev)
             self.carry_win = torch.zeros(K + 1, dtype=torch.long, device=dev)
             self.carry_line = torch.zeros(self.N, dtype=torch.bool, device=dev)  # episode descends from a first frame
@@ -101,7 +100,7 @@ def masked_reset_class(base):
             # carried states
             at_start = frames == m.clip_start[m.clip_id[frames]]
             use, rows, cf = self._carry_pick(mask, frames, bins)
-            cp, cR, cv, cw, cq, cqd = unflatten_state(rows[:, :71])
+            cp, cR, cv, cw, cq, cqd = unflatten_state(rows[:, :STATE_DIM])
             u1, u2 = use[:, None], use[:, None, None]
             p, R, v, w = torch.where(u1, cp, p), torch.where(u2, cR, R), torch.where(u1, cv, v), torch.where(u1, cw, w)
             q, qd = torch.where(u1, cq, q), torch.where(u1, cqd, qd)
@@ -114,23 +113,15 @@ def masked_reset_class(base):
                 first = at_start & ~use
                 q_sep, _ = self.start_separator(q)
                 q = torch.where(first[:, None], q_sep, q)
-            quat = mat_to_quat(R)
-            pose = torch.cat((p + self.scene.env_origins, quat[:, 1:4], quat[:, 0:1]), -1)
-            self.robot.write_root_link_pose_to_sim_mask(root_pose=pose, env_mask=mask)
-            self.robot.write_root_link_velocity_to_sim_mask(root_velocity=torch.cat((v, w), -1), env_mask=mask)
-            self.robot.write_joint_position_to_sim_mask(position=q, env_mask=mask)
-            self.robot.write_joint_velocity_to_sim_mask(velocity=qd, env_mask=mask)
-            self.robot.set_joint_position_target_mask(target=q, env_mask=mask)
+            self.physics.write((p, R, v, w, q, qd), mask=mask)
             column = mask[:, None]
             self.f = torch.where(mask, frames, self.f)
             self.ep_step = torch.where(mask, 0, self.ep_step)
             self.a_prev = torch.where(column, 0., self.a_prev)
-            self.a_prev = torch.where(use[:, None], rows[:, 71:], self.a_prev)  # a carried state keeps its action
+            self.a_prev = torch.where(use[:, None], rows[:, STATE_DIM:], self.a_prev)  # a carried state keeps its action
             self.ep_ret = torch.where(mask, 0., self.ep_ret)
-            offsets = torch.empty(n, 29, device=dev).uniform_(-0.01, 0.01)
-            self.xi[:, 1:30] = torch.where(column, offsets, self.xi[:, 1:30])
-            # Implicit actuators are stateless; wrench composers honour the mask.
-            self.robot.reset(env_mask=mask)
+            offsets = torch.empty(n, NUM_J, device=dev).uniform_(-0.01, 0.01)
+            self.xi[:, 1:1 + NUM_J] = torch.where(column, offsets, self.xi[:, 1:1 + NUM_J])
 
         def step(self, a):
             S = self.state()
@@ -138,11 +129,8 @@ def masked_reset_class(base):
             xi = self.xi.clone()
             a_prev = self.a_prev.clone()
             ep_step = self.ep_step.clone()
-            target = self.default_q + xi[:, 1:30] + self.alpha * a
-            self.robot.set_joint_position_target_index(target=target)
-            self.scene.write_data_to_sim()
-            self.sim.step(render=False)
-            self.scene.update(CONTROL_DT)
+            target = self.default_q + xi[:, 1:1 + NUM_J] + self.alpha * a
+            self.physics.advance(target)
             S1 = self.state()
             f1 = f + 1
             r, terms = self.mdp.reward(S1, f1, a, a_prev, terms=True)
